@@ -19,7 +19,7 @@
 // true: прежний путь — открыть подготовленный смарт-объект и сохранить JPEG.
 // false или отсутствие константы: экспорт PSB без открытия содержимого.
 const USE_LEGACY_JPEG = false;
-const ver = 0.157,
+const ver = 0.158,
     API_HOST = '127.0.0.1',
     API_PORT_SEND = 6350,
     API_PORT_LISTEN = 6351,
@@ -331,7 +331,7 @@ function getKeyPoints(lrs) {
             for(var i=0;i<originalIDs.length;i++) {
                 if(app.updateProgress(i,originalIDs.length)===false) throwCancelled();
                 var id=originalIDs[i], o=records[i],
-                    f=new File(Folder.temp+'/FD_'+sourceDocID+'_'+(new Date()).getTime()+
+                    f=new File(fd.tempFolder().fsName+'/FD_'+sourceDocID+'_'+(new Date()).getTime()+
                         '_'+Math.floor(Math.random()*1000000)+(legacyJPEG?'.jpg':'.psb'));
                 app.changeProgressText(localize(str.preparingLayer)+': '+o.name);
                 operationStage='Prepare layer ID '+id;
@@ -737,19 +737,25 @@ function AM(target) {
 }
 function faceApi(apiHost, portSend, portListen, apiFile) {
     var sequence=0, session=(new Date()).getTime()+'-'+Math.floor(Math.random()*1000000),
-        serverID='face-alignment/0.157';
+        serverID='face-alignment/0.158';
     function runtimeFiles() {
         var local=$.getenv('LOCALAPPDATA');
         if(!local) throw new Error('LOCALAPPDATA is unavailable.');
-        var root=local+'/JazzyScripts/FaceAlignmentRuntime';
-        return {root:root,python:new File(root+'/venv/Scripts/pythonw.exe'),
-            launcher:new File(root+'/launcher.vbs'),marker:new File(root+'/runtime_version.txt')};
+        var root=local+'/JazzyScripts/FaceAlignmentRuntime/venv';
+        return {root:root,python:new File(root+'/Scripts/pythonw.exe'),
+            server:new File(root+'/'+apiFile+'.pyw'),
+            launcher:new File(root+'/launcher.vbs'),marker:new File(root+'/runtime_version.txt'),
+            temp:new Folder(root+'/tmp')};
     }
     function ready() {
         var r=runtimeFiles();
-        if(!r.python.exists || !r.launcher.exists || !r.marker.exists) return false;
+        if(!r.python.exists || !r.server.exists || !r.launcher.exists || !r.marker.exists || !r.temp.exists) return false;
+        if(!r.marker.open('r')) return false;
+        var revision;
+        try {revision=r.marker.read().replace(/^\s+|\s+$/g,'');} finally {r.marker.close();}
+        if(revision!='3') return false;
         var names=['face_landmarker.task','pose_landmarker_heavy.task','human.onnx','face.onnx'];
-        for(var i=0;i<names.length;i++) if(!(new File(r.root+'/venv/models/'+names[i])).exists) return false;
+        for(var i=0;i<names.length;i++) if(!(new File(r.root+'/models/'+names[i])).exists) return false;
         return true;
     }
     function ensureRuntime() {
@@ -774,15 +780,13 @@ function faceApi(apiHost, portSend, portListen, apiFile) {
         } finally {w.close();}
     }
     function isHandshake(result) { return result && result.type=='answer' && result.message==serverID && result.server_id==serverID; }
+    this.tempFolder=function() {return runtimeFiles().temp;};
     this.init=function() {
+        ensureRuntime();
         var result=sendMessage({type:'handshake',message:''},1000);
         if(isHandshake(result)) return true;
         if(result) throw new Error('An older Face alignment server is running. Wait 15 minutes without using the script, or stop its pythonw.exe process, then try again.');
-        var f=findPythonModule(apiFile);
-        if(!f) throw new Error(str.errModule);
-        ensureRuntime();
         var r=runtimeFiles();
-        $.setenv('FACE_ALIGNMENT_SERVER',f.fsName);
         if(!r.launcher.execute()) throw new Error('Cannot start private Python launcher.');
         var start=(new Date()).getTime();
         app.changeProgressText(str.starting);
@@ -794,11 +798,6 @@ function faceApi(apiHost, portSend, portListen, apiFile) {
         }
         throw new Error('Cannot start Face alignment server. Run install_runtime.bat again; details: '+r.root+'/server.log');
     };
-    function findPythonModule(name) {
-        var folder=new File($.fileName).parent;
-        var file=new File(folder.fsName+'/lib/'+name+'.pyw');
-        return file.exists?file:null;
-    }
     this.cleanup=function(path) {
         return sendMessage({type:'cleanup',message:path},1500);
     };
@@ -882,7 +881,6 @@ function Locale() {
     this.errRGB = { ru: 'Для анализа нужен документ в режиме RGB. Выберите Изображение → Режим → RGB и повторите запуск. Скрипт не изменял документ.', en: 'Analysis requires an RGB document. Choose Image > Mode > RGB Color and run again. The document has not been changed.' }
     this.errDepth = { ru: 'Поддерживается RGB с глубиной 8, 16 или 32 бита на канал. Проверьте Изображение → Режим. Скрипт не изменял документ.', en: 'RGB with 8, 16 or 32 bits per channel is required. Check Image > Mode. The document has not been changed.' }
     this.errLr = { ru: '2 и более слоя должны быть выбраны: нижний слой является образцом размера лица. Слои должны быть незаблокированными!', en: 'Two or more layers must be selected: the bottom layer is the face size sample. The layers must be unlocked!' }
-    this.errModule = { ru: 'Модуль ' + API_FILE + '.pyw не найден в папке lib!', en: 'Module ' + API_FILE + '.pyw not found in the lib folder!' }
     this.errDetectionTimeout = { ru: 'Превышено время ожидания ответа детектора', en: 'Detector response timeout' }
     this.errBaseLayer = { ru: 'Ключевые точки не найдены на нижнем слое!', en: 'Key points not found on bottom layer!' }
     this.preparingLayer = { ru: 'Подготовка слоя', en: 'Preparing layer' }

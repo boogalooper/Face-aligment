@@ -19,7 +19,7 @@
 // true: прежний путь — открыть подготовленный смарт-объект и сохранить JPEG.
 // false или отсутствие константы: экспорт PSB без открытия содержимого.
 const USE_LEGACY_JPEG = false;
-const ver = 0.158,
+const ver = 0.159,
     API_HOST = '127.0.0.1',
     API_PORT_SEND = 6350,
     API_PORT_LISTEN = 6351,
@@ -85,9 +85,10 @@ function main() {
             docState=sourceDocument.activeHistoryState,
             targetLayers=getSelectedLayers(),
             originalSelection=targetLayers.slice(0), alignmentError=null;
-        if (targetLayers.length > 1 && fd.init()) {
-            if (targetLayers.length <= 2) getKeyPoints(targetLayers);
-            else if (app.doProgressSegmentTask(targetLayers.length, 0, targetLayers.length * 2, "getKeyPoints(targetLayers)") === false) throwCancelled();
+        if (targetLayers.length > 1) {
+            var serverReady = fd.start();
+            if (targetLayers.length <= 2) getKeyPoints(targetLayers, serverReady);
+            else if (app.doProgressSegmentTask(targetLayers.length, 0, targetLayers.length * 2, "getKeyPoints(targetLayers, serverReady)") === false) throwCancelled();
             if (isCancelled) throwCancelled();
             if (targetLayers[0] instanceof Object && targetLayers[0].measurement && targetLayers[0].measurement.middle) {
                 sourceDocument.suspendHistory('Face alignment','applyAlignment()');
@@ -262,9 +263,9 @@ function getSelectedLayers() {
     }
     return output
 }
-function getKeyPoints(lrs) {
-    var batch = fd.sendPayload('batch_begin', {auto:cfg.auto, pose:cfg.pose,
-        legs:cfg.legs, head_support:!!(cfg.headSupport && cfg.resize)}),
+function getKeyPoints(lrs, serverReady) {
+    var batch = null, batchOptions = {auto:cfg.auto, pose:cfg.pose,
+        legs:cfg.legs, head_support:!!(cfg.headSupport && cfg.resize)},
         legacyJPEG=typeof USE_LEGACY_JPEG!='undefined' && USE_LEGACY_JPEG===true,
         records=[], originalIDs=lrs.slice(0), result,
         historyDocument=app.activeDocument, baseline=historyDocument.activeHistoryState,
@@ -280,6 +281,7 @@ function getKeyPoints(lrs) {
                 name:lr.getProperty('name',id)};
             records.push(o);
         }
+        if (serverReady) batch = fd.sendPayload('batch_begin', batchOptions);
         try {
             // One temporary history transaction for the complete export batch.
             historyDocument.suspendHistory('Prepare layer previews','exportPreviews()');
@@ -290,6 +292,15 @@ function getKeyPoints(lrs) {
             restoreBatch();
         }
         if(preparationError) {operationStage=preparationStage; throw preparationError;}
+        if (!serverReady) {
+            operationStage='Wait for Python startup';
+            fd.waitForStartup();
+            batch = fd.sendPayload('batch_begin', batchOptions);
+            for (var index=0; index<records.length; index++) {
+                if (app.updateProgress(index,records.length)===false) throwCancelled();
+                submitPreview(index);
+            }
+        }
         operationStage='Wait for Python analysis';
         app.changeProgressText(operationStage);
         result=fd.sendPayload('batch_finish',{batch_id:batch});
@@ -323,7 +334,10 @@ function getKeyPoints(lrs) {
             if(i==0 && !o.middle) throw new Error(str.errBaseLayer);
         }
     } finally {
-        try {fd.sendPayload('batch_abort',{batch_id:batch});} catch(ignore) {}
+        if (batch) try {fd.sendPayload('batch_abort',{batch_id:batch});} catch(ignore) {}
+    }
+    function submitPreview(index) {
+        fd.sendPayload('batch_add',{batch_id:batch,index:index,path:records[index].previewPath});
     }
     function exportPreviews() {
         // Let the host close the history transaction even after an error/cancel.
@@ -338,7 +352,8 @@ function getKeyPoints(lrs) {
                 lr.selectLayers([id]);
                 pendingPreviews.push(f.fsName);
                 preparePreview(o,f);
-                fd.sendPayload('batch_add',{batch_id:batch,index:i,path:f.fsName});
+                o.previewPath = f.fsName;
+                if (serverReady) submitPreview(i);
             }
         } catch(e) {preparationError=e; preparationStage=operationStage;}
     }
@@ -781,14 +796,17 @@ function faceApi(apiHost, portSend, portListen, apiFile) {
     }
     function isHandshake(result) { return result && result.type=='answer' && result.message==serverID && result.server_id==serverID; }
     this.tempFolder=function() {return runtimeFiles().temp;};
-    this.init=function() {
+    this.start=function() {
         ensureRuntime();
         var result=sendMessage({type:'handshake',message:''},1000);
         if(isHandshake(result)) return true;
         if(result) throw new Error('An older Face alignment server is running. Wait 15 minutes without using the script, or stop its pythonw.exe process, then try again.');
         var r=runtimeFiles();
         if(!r.launcher.execute()) throw new Error('Cannot start private Python launcher.');
-        var start=(new Date()).getTime();
+        return false;
+    };
+    this.waitForStartup=function() {
+        var start=(new Date()).getTime(), result;
         app.changeProgressText(str.starting);
         while((new Date()).getTime()-start<INIT_DELAY) {
             result=sendMessage({type:'handshake',message:''},1000);
@@ -796,7 +814,7 @@ function faceApi(apiHost, portSend, portListen, apiFile) {
             if(result) throw new Error('Unexpected server response on port '+portSend);
             $.sleep(150);
         }
-        throw new Error('Cannot start Face alignment server. Run install_runtime.bat again; details: '+r.root+'/server.log');
+        throw new Error('Cannot start Face alignment server. Run install_runtime.bat again; details: '+runtimeFiles().root+'/server.log');
     };
     this.cleanup=function(path) {
         return sendMessage({type:'cleanup',message:path},1500);

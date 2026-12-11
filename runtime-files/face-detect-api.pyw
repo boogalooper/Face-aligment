@@ -256,19 +256,31 @@ def _single_layer(f, offset, length, version, depth, mode, canvas_w, canvas_h):
             planes[cid]=_layer_plane(read(size),w,h,depth,version,alpha=cid==-1)
         else:
             f.seek(size,1)
-    rgb = np.stack([planes[i] for i in range(colors)],axis=2)
-    if colors==1:
-        rgb=np.repeat(rgb,3,axis=2)
-    if -1 in planes or opacity!=255 or fill!=255:
-        a=planes[-1].astype(np.uint32) if -1 in planes else np.full((h,w),255,np.uint32)
-        a=(a*opacity*fill+32512)//65025
-        a=a[:,:,None]
-        rgb=((rgb.astype(np.uint32)*a+255*(255-a)+127)//255).astype(np.uint8)
-    canvas=np.full((canvas_h,canvas_w,3),255,np.uint8)
-    x0,y0,x1,y1=max(0,left),max(0,top),min(canvas_w,right),min(canvas_h,bottom)
-    if x1>x0 and y1>y0:
-        canvas[y0:y1,x0:x1]=rgb[y0-top:y1-top,x0-left:x1-left]
-    return np.ascontiguousarray(canvas[:,:,::-1])
+    if colors == 3:
+        bgr = np.stack((planes[2], planes[1], planes[0]), axis=2)
+    else:
+        bgr = np.repeat(planes[0][:, :, None], 3, axis=2)
+    if -1 in planes or opacity != 255 or fill != 255:
+        alpha = planes.get(-1)
+        if opacity != 255 or fill != 255 or alpha.min() != 255:
+            # uint16 holds the weighted sum (<=65025) plus rounding.
+            if alpha is None:
+                weight = (255 * opacity * fill + 32512) // 65025
+            elif opacity == 255 and fill == 255:
+                weight = alpha.astype(np.uint16)[:, :, None]
+            else:
+                weight = ((alpha.astype(np.uint32) * opacity * fill + 32512)
+                          // 65025).astype(np.uint16)[:, :, None]
+            bgr = ((bgr.astype(np.uint16) * weight + 255 * (255 - weight) + 127)
+                   // 255).astype(np.uint8)
+    if left == 0 and top == 0 and w == canvas_w and h == canvas_h:
+        return bgr
+    canvas = np.full((canvas_h, canvas_w, 3), 255, np.uint8)
+    x0, y0 = max(0, left), max(0, top)
+    x1, y1 = min(canvas_w, right), min(canvas_h, bottom)
+    if x1 > x0 and y1 > y0:
+        canvas[y0:y1, x0:x1] = bgr[y0-top:y1-top, x0-left:x1-left]
+    return canvas
 
 
 def read_detector_image(path):

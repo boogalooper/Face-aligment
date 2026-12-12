@@ -612,7 +612,7 @@ def measure_head(img, points):
     return {"height": height * span / unit, "quality": 1.0}
 
 
-SERVER_ID = "face-alignment/0.157"
+SERVER_ID = "face-alignment/0.159"
 
 # The JSX sends a heartbeat while a detection request is alive and an explicit
 # cancel when Photoshop progress is cancelled. MediaPipe calls themselves are

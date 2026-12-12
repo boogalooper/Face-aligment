@@ -752,7 +752,7 @@ function AM(target) {
 }
 function faceApi(apiHost, portSend, portListen, apiFile) {
     var sequence=0, session=(new Date()).getTime()+'-'+Math.floor(Math.random()*1000000),
-        serverID='face-alignment/0.158';
+        serverID='face-alignment/0.159';
     function runtimeFiles() {
         var local=$.getenv('LOCALAPPDATA');
         if(!local) throw new Error('LOCALAPPDATA is unavailable.');
